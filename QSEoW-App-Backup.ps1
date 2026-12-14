@@ -6,11 +6,20 @@
     Esegue a mano, non pensato per la schedulazione:
       1. risolve l'app di origine (ID oppure nome) con Qlik-CLI
       2. la esporta (-skipdata di default; con -ConDati include i dati)
-      3. reimporta il .qvf con il nome BKP_<nome>_<data>
-      4. opzionalmente la pubblica in uno stream, applica un tag e salva il .qvf su disco
+      3. reimporta il .qvf (via upload HTTP) con il nome BKP_<nome>_<data>
+      4. aggiunge in coda alla descrizione una nota di backup, senza perdere
+         la descrizione eventualmente gia' presente nell'app
+      5. opzionalmente applica un tag, pubblica la copia in uno stream e
+         conserva il .qvf su disco
 
     Se -Stream non e' indicato, la copia resta non pubblicata nell'area di lavoro
     dell'utente che esegue lo script.
+
+    Il file .qvf viene caricato dalla macchina che esegue lo script (Import-QlikApp -upload),
+    quindi non serve che il percorso sia visibile al server Qlik Sense.
+
+    Gli errori nei passaggi facoltativi (descrizione, tag, pubblicazione) generano
+    un avviso ma non annullano la copia gia' creata.
 
 .PARAMETER App
     ID (GUID) oppure nome esatto dell'app di origine.
@@ -20,13 +29,16 @@
 
 .PARAMETER Stream
     (Facoltativo) Nome dello stream in cui pubblicare la copia.
+    Lo stream deve esistere e l'utente deve avere il diritto di pubblicarvi.
 
 .PARAMETER CartellaQvf
     (Facoltativo) Cartella dove conservare anche il file .qvf esportato.
     Se omesso il .qvf e' temporaneo e viene cancellato.
 
 .PARAMETER Tag
-    Tag applicato alla copia. Default: COPIA_BACKUP.
+    (Facoltativo) Nome di un tag da applicare alla copia.
+    Il tag deve gia' esistere in QMC (Tags); se non esiste viene mostrato un avviso
+    e il tag non viene applicato. Se omesso, nessun tag viene applicato.
 
 .PARAMETER ConDati
     Include i dati nell'export (attenzione allo spazio disponibile).
@@ -35,15 +47,25 @@
     Ignora gli errori di certificato. Usare solo se necessario.
 
 .EXAMPLE
-    .\Copia-AppProduzione.ps1 -App "Vendite" -Server "qlik.cliente.local" -Stream "Backup"
+    .\QSEoW-App-Backup.ps1 -App "Vendite" -Server "qlik.cliente.local"
+
+    Copia senza dati dell'app "Vendite", lasciata non pubblicata.
 
 .EXAMPLE
-    .\Copia-AppProduzione.ps1 -App "b1b98848-7813-40ca-9563-8585230c189a" -Server "qlik.cliente.local" -CartellaQvf "D:\BackupQvf"
+    .\QSEoW-App-Backup.ps1 -App "Vendite" -Server "qlik.cliente.local" -Stream "Backup"
+
+    Come sopra, ma la copia viene pubblicata nello stream "Backup".
+
+.EXAMPLE
+    .\QSEoW-App-Backup.ps1 -App "b1b98848-7813-40ca-9563-8585230c189a" -Server "qlik.cliente.local" -CartellaQvf "D:\BackupQvf" -Tag "COPIA_BACKUP"
+
+    App indicata per ID, .qvf conservato in D:\BackupQvf, tag applicato (se esiste in QMC).
 
 .NOTES
-    Richiede il modulo Qlik-CLI e il diritto di esportazione sull'app di origine.
+    Richiede il modulo Qlik-CLI e il diritto di esportazione sull'app di origine,
+    oltre al diritto di creare app (e pubblicare, se si usa -Stream).
     I nomi dei parametri di alcuni cmdlet possono variare con la versione di Qlik-CLI:
-    verificare con Get-Help <cmdlet> -Parameter *.
+    verificare con Get-Command <cmdlet> -Syntax. Testato con Qlik-CLI 1.23.1.
 #>
 [CmdletBinding()]
 param(
@@ -51,7 +73,7 @@ param(
     [Parameter(Mandatory = $true)] [string]$Server,
     [string]$Stream,
     [string]$CartellaQvf,
-    [string]$Tag = "COPIA_BACKUP",
+    [string]$Tag,
     [switch]$ConDati,
     [switch]$TrustAllCerts
 )
@@ -117,19 +139,30 @@ try {
         throw "Export non riuscito: file assente o vuoto ($fileQvf)."
     }
 
-    # --- 3. Import come nuova app ---
+    # --- 3. Import come nuova app (upload HTTP: il file e' letto da questa macchina) ---
     Write-Host "Importazione come '$nomeCopia' ..." -ForegroundColor Cyan
-    $copia = Import-QlikApp -file $fileQvf -name $nomeCopia
+    $copia = Import-QlikApp -file $fileQvf -name $nomeCopia -upload
     if (-not $copia -or -not $copia.id) { throw "Import non riuscito: nessun ID restituito." }
     Write-Host "Copia creata: $($copia.name) [$($copia.id)]" -ForegroundColor Green
 
     # --- 4. Operazioni facoltative: errori qui NON annullano la copia ---
     try {
-        Update-QlikApp -id $copia.id -tags $Tag -description "Copia di $($origine.name) [$($origine.id)] del $(Get-Date -Format 'dd/MM/yyyy HH:mm')" | Out-Null
-        Write-Host "Tag '$Tag' e descrizione applicati." -ForegroundColor Gray
+        $notaBackup = "Copia di $($origine.name) [$($origine.id)] del $(Get-Date -Format 'dd/MM/yyyy HH:mm')"
+        $propDescr = $origine.PSObject.Properties['description']
+        $descrOriginale = if ($propDescr) { [string]$propDescr.Value } else { "" }
+        $nuovaDescr = if ([string]::IsNullOrWhiteSpace($descrOriginale)) {
+            $notaBackup
+        } else {
+            "$($descrOriginale.TrimEnd())`r`n`r`n--- $notaBackup"
+        }
+
+        $updArgs = @{ id = $copia.id; description = $nuovaDescr }
+        if ($Tag) { $updArgs.tags = $Tag }
+        Update-QlikApp @updArgs | Out-Null
+        Write-Host "Descrizione$(if ($Tag) { " e tag '$Tag'" }) applicati." -ForegroundColor Gray
     }
     catch {
-        Write-Warning "Tag/descrizione non applicati: $($_.Exception.Message)"
+        Write-Warning "Aggiornamento non riuscito: $($_.Exception.Message)"
     }
 
     if ($Stream) {
