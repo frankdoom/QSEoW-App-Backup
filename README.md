@@ -1,117 +1,103 @@
-# QSEoW App Backup
+# QSEoW-App-Backup
 
-Script PowerShell per creare **copie di backup di applicazioni Qlik Sense Enterprise on Windows (QSEoW)** tramite **Qlik-CLI**.
+Script PowerShell che crea una **copia di backup** di un'app di **Qlik Sense Enterprise on Windows (QSEoW)** usando [Qlik-CLI](https://github.com/ahaydon/Qlik-Cli-Windows), da tenere a disposizione per il ripristino.
 
-Lo script esporta un'app esistente e la reimporta come nuova applicazione, senza modificare l'originale. Per impostazione predefinita la copia **non contiene i dati**; è possibile includerli esplicitamente.
+Pensato per l'esecuzione manuale (non per la schedulazione).
 
-> **Nota:** è uno strumento da eseguire manualmente, non progettato per la schedulazione. Non sostituisce una strategia completa di backup e disaster recovery di Qlik Sense.
+## Cosa fa
 
-## Funzionalità
+1. Risolve l'app di origine tramite ID (GUID) o nome esatto.
+2. La esporta, di default **senza dati** (`-skipdata`).
+3. Reimporta il `.qvf` come nuova app chiamata `BKP_<nome>_<yyyyMMdd_HHmm>`, tramite upload HTTP.
+4. Aggiunge in coda alla descrizione una nota di backup, **mantenendo la descrizione già presente** nell'app.
+5. Facoltativo: applica un tag, pubblica la copia in uno stream, conserva il `.qvf` su disco.
 
-- Individua l'app di origine tramite **GUID** oppure **nome esatto**.
-- Se il nome corrisponde a più app, richiede di specificare il GUID.
-- Esporta l'app in formato `.qvf`, **senza dati** per default (`-skipdata`).
-- Reimporta il file come nuova app denominata `BKP_<nome_app>_<yyyyMMdd_HHmm>`.
-- Tenta di applicare il tag `COPIA_BACKUP` (personalizzabile) e una descrizione con i riferimenti all'originale.
-- Può pubblicare la copia in uno stream indicato.
-- Può conservare il file `.qvf` in una cartella scelta; altrimenti usa un file temporaneo che viene eliminato al termine.
+Gli errori nei passaggi facoltativi (descrizione, tag, pubblicazione) generano un avviso ma non annullano la copia già creata.
 
 ## Requisiti
 
-- Ambiente **Qlik Sense Enterprise on Windows** raggiungibile dal computer che esegue lo script.
-- **Windows PowerShell** con il modulo **Qlik-Cli** installato.
-- Credenziali Windows utilizzabili per la connessione al server (`-UseDefaultCredentials`).
-- Permessi Qlik adeguati per leggere ed esportare l'app sorgente, importare una nuova app e, se richiesto, applicare metadati e pubblicare nello stream.
-- Spazio disco sufficiente per il `.qvf`, soprattutto se si utilizza `-ConDati`.
-
-Installazione del modulo (se necessario):
-
-```powershell
-Install-Module -Name Qlik-Cli
-```
-
-> **Compatibilità:** i parametri dei cmdlet Qlik-CLI possono cambiare tra versioni. Verificare quelli disponibili con `Get-Help Export-QlikApp -Parameter *` e gli analoghi comandi per `Import-QlikApp`, `Update-QlikApp` e `Publish-QlikApp`.
+- Windows PowerShell 5.1 (o superiore)
+- Modulo Qlik-CLI (testato con 1.23.1):
+  ```powershell
+  Install-Module -Name Qlik-Cli
+  ```
+- Diritti sull'app di origine: **esportazione**. Sul server: **creazione app** e, se si usa `-Stream`, **pubblicazione** nello stream indicato.
+- Accesso al Repository Service del server Qlik Sense con le credenziali dell'utente corrente.
 
 ## Utilizzo
 
-Aprire PowerShell nella cartella contenente lo script e avviarlo con i parametri desiderati.
-
-### 1. Backup senza dati
-
 ```powershell
-.\Copia-AppProduzione.ps1 -App "Vendite" -Server "qlik.cliente.local"
+.\QSEoW-App-Backup.ps1 -App <nome|ID> -Server <hostname> [opzioni]
 ```
 
-Crea una nuova app non pubblicata nell'area di lavoro dell'utente che esegue lo script. Il `.qvf` temporaneo viene eliminato.
+### Parametri
 
-### 2. Backup pubblicato in uno stream
+| Parametro | Obbligatorio | Descrizione |
+|---|---|---|
+| `-App` | sì | ID (GUID) oppure nome esatto dell'app di origine. Se più app hanno lo stesso nome, lo script le elenca e chiede di usare l'ID. |
+| `-Server` | sì | Hostname/FQDN del server Qlik Sense (nodo con Repository). |
+| `-Stream` | no | Stream in cui pubblicare la copia. Se omesso, la copia resta non pubblicata nell'area di lavoro dell'utente. |
+| `-CartellaQvf` | no | Cartella in cui conservare il `.qvf` esportato. Se omesso, il file è temporaneo e viene cancellato. |
+| `-Tag` | no | Tag da applicare alla copia. Deve già esistere in QMC; se non esiste viene mostrato un avviso. Se omesso, nessun tag. |
+| `-ConDati` | no | Include i dati nell'export (attenzione allo spazio disponibile). |
+| `-TrustAllCerts` | no | Ignora gli errori di certificato. Usare solo se necessario. |
 
-```powershell
-.\Copia-AppProduzione.ps1 -App "Vendite" -Server "qlik.cliente.local" -Stream "Backup"
-```
+### Esempi
 
-### 3. Backup con conservazione del QVF
-
-```powershell
-.\Copia-AppProduzione.ps1 -App "b1b98848-7813-40ca-9563-8585230c189a" -Server "qlik.cliente.local" -CartellaQvf "D:\BackupQvf"
-```
-
-### 4. Backup comprensivo dei dati
-
-```powershell
-.\Copia-AppProduzione.ps1 -App "Vendite" -Server "qlik.cliente.local" -ConDati -CartellaQvf "D:\BackupQvf"
-```
-
-### 5. Tag personalizzato e certificati non attendibili
+Copia senza dati, non pubblicata:
 
 ```powershell
-.\Copia-AppProduzione.ps1 -App "Vendite" -Server "qlik.cliente.local" -Tag "BACKUP_MANUALE" -TrustAllCerts
+.\QSEoW-App-Backup.ps1 -App "Vendite" -Server "qlik.cliente.local"
 ```
 
-**Sicurezza:** utilizzare `-TrustAllCerts` solo quando strettamente necessario, perché disabilita la verifica degli errori di certificato.
+Copia pubblicata nello stream `Backup`:
 
-## Parametri
+```powershell
+.\QSEoW-App-Backup.ps1 -App "Vendite" -Server "qlik.cliente.local" -Stream "Backup"
+```
 
-| Parametro | Obbligatorio | Default | Descrizione |
-|---|---|---|---|
-| `-App` | Sì | | GUID o nome esatto dell'app sorgente. |
-| `-Server` | Sì | | Hostname/FQDN del nodo Qlik Sense con Repository. |
-| `-Stream` | No | Non pubblicata | Nome dello stream in cui pubblicare la copia. |
-| `-CartellaQvf` | No | Cartella temporanea | Percorso in cui conservare il `.qvf`. |
-| `-Tag` | No | `COPIA_BACKUP` | Tag da applicare alla copia. |
-| `-ConDati` | No | Disattivato | Include i dati nell'esportazione. |
-| `-TrustAllCerts` | No | Disattivato | Ignora gli errori dei certificati TLS. |
+App indicata per ID, `.qvf` conservato su disco e tag applicato:
 
-## Comportamento e gestione degli errori
+```powershell
+.\QSEoW-App-Backup.ps1 -App "b1b98848-7813-40ca-9563-8585230c189a" -Server "qlik.cliente.local" -CartellaQvf "D:\BackupQvf" -Tag "COPIA_BACKUP"
+```
 
-1. Lo script si connette al server con `Connect-Qlik` e le credenziali Windows correnti.
-2. Cerca l'app per GUID oppure per nome. In caso di ricerca per nome, privilegia le app pubblicate; se non ne trova, cerca anche tra quelle non pubblicate.
-3. Esporta l'app e verifica che il file esista e non sia vuoto.
-4. Importa il `.qvf` come **nuova applicazione**, con un nuovo ID.
-5. Prova ad applicare tag e descrizione e, se richiesto, a pubblicarla nello stream.
-6. Se non è stata indicata `-CartellaQvf`, elimina la cartella temporanea anche in caso di errore.
+## Descrizione della copia
 
-**Importante:** eventuali errori nell'applicazione di tag/descrizione o nella pubblicazione producono un warning, ma **non annullano la copia già importata**. Se l'esportazione o l'importazione falliscono, invece, l'esecuzione si interrompe.
+La nota aggiunta ha questa forma:
 
-Il nome del backup utilizza un timestamp con precisione al minuto. Le copie generate nello stesso minuto possono avere lo stesso nome: verificare i risultati se si eseguono backup ravvicinati.
+```
+<descrizione originale dell'app, se presente>
 
-## Ripristino
+--- Copia di <nome app> [<id app>] del 14/12/2026 20:54
+```
 
-La copia importata è già disponibile nell'ambiente Qlik Sense, nell'area di lavoro dell'utente o nello stream scelto. In alternativa, se è stato conservato il file `.qvf`, può essere reimportato in seguito.
+Se l'app di origine non ha descrizione, resta solo la nota di backup.
 
-- **Backup senza dati:** conserva il contenuto dell'app esportato senza il dataset caricato; per riottenere i dati è necessario poter eseguire un reload con connessioni e sorgenti disponibili.
-- **Backup con dati:** include anche i dati presenti nell'app al momento dell'esportazione, con maggiore occupazione di spazio.
+## Risoluzione dei problemi
 
-Il processo non garantisce il ripristino di tutte le dipendenze esterne all'app, come connessioni, sorgenti dati, autorizzazioni, stream o configurazioni del server.
+**`(400) Richiesta non valida` durante l'importazione**
+Senza `-upload`, `Import-QlikApp` usa `/qrs/app/import`, che chiede al *server* di leggere il file da un percorso locale al server stesso. Se lo script è lanciato da un'altra macchina, il percorso non è valido. Lo script usa già `-upload`, che invia il file via HTTP come fa QMC.
 
-## Avvertenze
+**`Tag with name '...' not found`**
+Il tag non esiste in QMC. Crealo da *Tags → Create new* oppure ometti `-Tag`.
 
-- Eseguire prima una prova su un'app non critica.
-- Controllare i permessi necessari e l'esistenza dello stream di destinazione.
-- Non considerare un warning di pubblicazione come un fallimento dell'importazione: verificare la copia nell'area di lavoro.
-- Se il `.qvf` contiene dati sensibili, conservarlo in un percorso protetto.
-- Il codice PowerShell condiviso contiene righe separatrici come `--- 1. Risoluzione ... ---` e `--- 2. Export ---`: **devono essere convertite in commenti PowerShell** (per esempio `# --- 1. Risoluzione ... ---`) prima dell'esecuzione, altrimenti causano errori.
+**Pubblicazione non riuscita**
+Verifica che il nome dello stream sia esatto (`Get-QlikStream | Select-Object name`) e che l'utente abbia il diritto di pubblicare in quello stream. La copia resta comunque disponibile, non pubblicata.
 
-## Licenza
+**Errori TLS / "The underlying connection was closed"**
+Windows PowerShell 5.1 usa di default protocolli TLS vecchi. Lo script abilita TLS 1.2 all'avvio.
 
-Consultare l'eventuale file `LICENSE` del repository per le condizioni d'uso.
+**Execution policy / script non firmato**
+Lancia lo script da un percorso locale (non UNC) oppure:
+```powershell
+powershell.exe -ExecutionPolicy Bypass -File .\QSEoW-App-Backup.ps1 -App "Vendite" -Server "qlik.cliente.local"
+```
+
+**Parametri dei cmdlet diversi nella tua versione di Qlik-CLI**
+Controlla con `Get-Command Import-QlikApp -Syntax` (e analoghi per `Export-QlikApp`, `Update-QlikApp`, `Publish-QlikApp`).
+
+## Note
+
+- L'export senza dati contiene struttura, script e oggetti dell'app, ma non i dati: dopo un ripristino serve un reload.
+- Con `-ConDati` il `.qvf` può essere molto grande: verifica lo spazio disponibile nella cartella di lavoro.
